@@ -122,26 +122,28 @@ def part_to_data_uri(part):
 
 
 def resolve_reference(ref, part_index):
+    ref = _strip_brackets(ref).lower()
     dbg(f'  resolving ref="{ref}"')
+
+    # Correspondance exacte: Content-ID, Content-Location ou nom de fichier.
     if ref in part_index:
         dbg('    -> exact match')
         return part_index[ref]
-    for key, part in part_index.items():
-        if key in ref and '@' not in ref:
-            dbg(f'    -> partial match via "{key}"')
-            return part
-    if '@' in ref:
-        local = ref.split('@')[0]
-        if local in part_index:
+
+    # Certains courriels omettent la partie « @domaine » du Content-ID.
+    # N'accepter la correspondance locale que si elle est unique; surtout
+    # pas de correspondance par sous-chaîne qui pourrait prendre la mauvaise
+    # image parmi plusieurs pièces similaires.
+    if '@' not in ref:
+        candidates = [
+            part for key, part in part_index.items()
+            if '@' in key and key.split('@', 1)[0] == ref
+        ]
+        unique = {id(part): part for part in candidates}
+        if len(unique) == 1:
             dbg('    -> local-only cid match')
-            return part_index[local]
-    for key, part in part_index.items():
-        if key.endswith(ref):
-            dbg(f'    -> suffix match via "{key}"')
-            return part
-        if ref.endswith(key):
-            dbg(f'    -> ref ends with key "{key}"')
-            return part
+            return next(iter(unique.values()))
+
     return None
 
 
@@ -395,26 +397,32 @@ def fetch_remote_images(html_content):
 # ── HTML extraction ─────────────────────────────────────────────────
 
 def extract_best_html(msg):
-    def walk_alternative(part):
-        html = text = None
-        if part.is_multipart():
-            for sub in part.get_payload():
-                ct = _lower(sub.get_content_type())
-                if ct == 'text/html':
-                    html = sub
-                elif ct == 'text/plain':
-                    text = sub
-        return html or text
+    def find_content_type(part, content_type):
+        """Trouve récursivement une pièce du type demandé."""
+        if not part.is_multipart():
+            if _lower(part.get_content_type()) == content_type:
+                return part
+            return None
+        for sub in part.get_payload():
+            result = find_content_type(sub, content_type)
+            if result is not None:
+                return result
+        return None
 
     def walk(part):
         if not part.is_multipart():
             if _lower(part.get_content_type()) == 'text/html':
                 return part
             return None
+
+        # Dans multipart/alternative, les variantes peuvent être imbriquées
+        # dans multipart/related. Chercher HTML récursivement avant le texte.
         if _lower(part.get_content_subtype()) == 'alternative':
-            choice = walk_alternative(part)
-            if choice is not None:
-                return choice
+            html = find_content_type(part, 'text/html')
+            if html is not None:
+                return html
+            return find_content_type(part, 'text/plain')
+
         for sub in part.get_payload():
             result = walk(sub)
             if result is not None:
