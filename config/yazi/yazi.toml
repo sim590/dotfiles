@@ -5,7 +5,7 @@ edit = [
 ]
 
 view_image = [
-  { run = 'imv -n "$1" "$(dirname "$1")"', desc = "imv", for = "unix" }
+  { run = 'imv -n %s "$(dirname %s)"', desc = "imv", for = "unix" }
 ]
 
 play_media = [
